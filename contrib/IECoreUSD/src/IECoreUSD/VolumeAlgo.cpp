@@ -126,7 +126,8 @@ IECore::ObjectPtr readVolume( pxr::UsdVolVolume &volume, pxr::UsdTimeCode time, 
 		return nullptr;
 	}
 
-	return new IECoreVDB::VDBObject( fileName );
+	/// \todo Temporary `nullopt` to get a build through.
+	return new IECoreVDB::VDBObject( fileName, std::nullopt );
 }
 
 bool volumeMightBeTimeVarying( pxr::UsdVolVolume &volume )
@@ -191,7 +192,8 @@ bool writeVolume( const IECoreVDB::VDBObject *object, const pxr::UsdStagePtr &st
 		const TfToken gridNameToken( gridName );
 		auto fieldPath = path.AppendChild( gridNameToken );
 		auto fieldAsset = UsdVolOpenVDBAsset::Define( stage, fieldPath );
-		fieldAsset.CreateFilePathAttr().Set( SdfAssetPath( object->fileName() ), time );
+		/// \todo Commenting out the next line to get a build through. This needs updating.
+		// fieldAsset.CreateFilePathAttr().Set( SdfAssetPath( object->fileName() ), time );
 		fieldAsset.CreateFieldNameAttr().Set( gridNameToken );
 		fieldAsset.CreateFieldClassAttr().Set( gridClass( object->findGrid( gridName ).get() ) );
 		volume.CreateFieldRelationship( gridNameToken, fieldPath );

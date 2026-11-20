@@ -272,6 +272,13 @@ class VDBObjectTest( VDBTestCase ) :
 		self.assertNotEqual( o2, o )
 		self.assertEqual( o2, o2 )
 
+	def testGridName( self ) :
+
+		o = IECoreVDB.VDBObject( os.path.join( self.dataDir, "multiGrid.vdb" ), 1 )
+		self.assertEqual( set( o.gridNames() ), { "density", "temperature", "vel", "flame", } )
+
+		for f in o.gridNames() :
+			self.assertEqual( o.gridName( f ), f + "[1]" )
+
 if __name__ == "__main__":
 	unittest.main()
-

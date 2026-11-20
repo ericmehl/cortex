@@ -38,9 +38,14 @@
 
 #include "IECoreScene/SceneInterface.h"
 
+#include "IECore/MessageHandler.h"
 #include "IECore/SimpleTypedData.h"
 
 #include "openvdb/openvdb.h"
+
+#include "boost/algorithm/string/predicate.hpp"
+
+#include <optional>
 
 using namespace Imath;
 using namespace IECore;
@@ -51,7 +56,95 @@ using namespace openvdb;
 namespace
 {
 
+int childNameCount( const std::string &fileName )
+{
+	int maxIndex = -1;
+
+	auto vdbFile = std::make_unique<io::File>( fileName );
+	vdbFile->open();
+
+	for( auto it = vdbFile->beginName(), eIt = vdbFile->endName(); it != eIt; ++it )
+	{
+		const size_t bracketPosition = it.gridName().find( '[' );
+
+		int index;
+		try
+		{
+			index = bracketPosition != std::string::npos ? std::stoi( it.gridName().substr( bracketPosition + 1 ) ) : 0;
+		}
+		catch( std::exception &e )
+		{
+			/// \todo What now?
+			throw IECore::Exception( e.what() );
+		}
+
+		/// \todo This assumes the names are contiguous, can that be relied on?
+		maxIndex = std::max( index, maxIndex );
+	}
+
+	vdbFile->close();
+
+	return maxIndex + 1;
+}
+
 const SceneInterface::Name g_objectName("vdb");
+
+SceneInterface::Name nameFromIndex( const std::optional<int> index )
+{
+	return InternedString( g_objectName.string() + ( index ? ( index.value() > 0 ? std::to_string( index.value() ) : "" ) : "" ) );
+}
+
+std::optional<int> indexFromName( const SceneInterface::Name &name, const int numChildNames )
+{
+	if( numChildNames < 2 )
+	{
+		return std::nullopt;
+	}
+
+	if( name == g_objectName )
+	{
+		return 0;
+	}
+
+	assert( name.string().size() > 3 );  // Shouldn't be here for any name that isn't `vdb$N`.
+	try
+	{
+		return std::stoi( name.c_str() + 3 );
+	}
+	catch(const std::exception &e )
+	{
+		throw IECore::Exception( fmt::format( "VDBScene : Invalid scene location name \"{}\". {}", name.string(), e.what() ) );
+	}
+}
+
+//! Calculate the worldspace bounds - 0.5 padding required to include the full volume and not the bound of the voxel centres.
+/// \todo Copied from VDBObject.cpp, consolidate if we continue to calc bounds with this.
+template<typename T>
+Imath::Box<Imath::Vec3<T> > worldBound( const openvdb::GridBase *grid, float padding = 0.50f )
+{
+	openvdb::CoordBBox vdbBbox;
+	try
+	{
+		vdbBbox.min() = openvdb::Coord( grid->metaValue<openvdb::Vec3i>( grid->META_FILE_BBOX_MIN ) );
+		vdbBbox.max() = openvdb::Coord( grid->metaValue<openvdb::Vec3i>( grid->META_FILE_BBOX_MAX ) );
+	}
+	catch( ... )
+	{
+		// If we don't have metadata available, then hopefully it's because the vdb was freshly created and
+		// hasn't been saved to file yet, which should mean it's fully loaded, and we can call
+		// evalActiveVoxelBoundingBox.
+		// \todo : Can we guarantee that every VDB either is loaded, or has metadata?
+		vdbBbox = grid->evalActiveVoxelBoundingBox();
+	}
+
+	openvdb::Vec3d offset = openvdb::Vec3d( padding );
+	openvdb::BBoxd indexBounds = openvdb::BBoxd( vdbBbox.min() - offset, vdbBbox.max() + offset );
+	openvdb::BBoxd worldBounds = grid->transform().indexToWorld( indexBounds );
+	openvdb::Vec3d minBB = worldBounds.min();
+	openvdb::Vec3d maxBB = worldBounds.max();
+
+	return Imath::Box<Imath::Vec3<T> >( Imath::Vec3<T>( minBB[0], minBB[1], minBB[2] ), Imath::Vec3<T>( maxBB[0], maxBB[1], maxBB[2] ) );
+}
 
 class VDBScene : public SceneInterface
 {
@@ -62,8 +155,8 @@ class VDBScene : public SceneInterface
 
 		VDBScene( const std::string &fileName, IndexedIO::OpenMode openMode )
 		: SceneInterface(),
-			m_rootData( new RootData(fileName) )
-
+			m_rootData( new RootData(fileName) ),
+			m_index( std::nullopt )
 		{
 		}
 
@@ -80,7 +173,7 @@ class VDBScene : public SceneInterface
 		{
 			if ( m_parent )
 			{
-				return g_objectName;
+				return nameFromIndex( m_index );
 			}
 			else
 			{
@@ -94,7 +187,7 @@ class VDBScene : public SceneInterface
 
 			if ( m_parent )
 			{
-				p = { g_objectName };
+				p = { nameFromIndex( m_index ) };
 			}
 			else
 			{
@@ -108,8 +201,30 @@ class VDBScene : public SceneInterface
 
 		Imath::Box3d readBound( double time ) const override
 		{
-			const Imath::Box3f bound = rootData().m_vdbObject->bound();
-			return Imath::Box3d(bound.min, bound.max);
+			Imath::Box3d result;
+			if( m_parent )
+			{
+				assert( m_vdbObject );
+				const Imath::Box3f bound = m_vdbObject->bound();
+				result = Imath::Box3d(bound.min, bound.max);
+			}
+			else
+			{
+				/// \todo If this is truly necessary, can we cache bounds?
+				auto vdbFile = std::make_unique<io::File>( fileName() );
+				vdbFile->open();
+
+				openvdb::GridPtrVecPtr allMetadata = vdbFile->readAllGridMetadata();
+				for( const auto &metadata : *allMetadata )
+				{
+					Imath::Box3d bound = worldBound<double>( metadata.get() );
+					result.extendBy( bound );
+				}
+
+				vdbFile->close();
+			}
+
+			return result;
 		}
 
 		 void writeBound( const Imath::Box3d &bound, double time ) override
@@ -218,7 +333,7 @@ class VDBScene : public SceneInterface
 		{
 			if ( m_parent )
 			{
-				return rootData().m_vdbObject;
+				return m_vdbObject;
 			}
 			else
 			{
@@ -244,9 +359,10 @@ class VDBScene : public SceneInterface
 		/// Convenience method to determine if a child exists
 		bool hasChild( const Name &name ) const override
 		{
-			if ( !m_parent && name == g_objectName)
+			if ( !m_parent )
 			{
-				return true;
+				std::optional<int> index = indexFromName( name, m_rootData->m_numChildNames );
+				return !index || index.value() < rootData().m_numChildNames;
 			}
 
 			return false;
@@ -262,6 +378,10 @@ class VDBScene : public SceneInterface
 			else
 			{
 				childNames = { g_objectName };
+				for( int i = 1; i < rootData().m_numChildNames; ++i )
+				{
+					childNames.push_back( nameFromIndex( i ) );
+				}
 			}
 
 		}
@@ -273,9 +393,9 @@ class VDBScene : public SceneInterface
 		/// to the parent as it is written.
 		SceneInterfacePtr child( const Name &name, MissingBehaviour missingBehaviour = ThrowIfMissing ) override
 		{
-			if ( !m_parent && name == g_objectName)
+			if ( !m_parent && boost::algorithm::starts_with( name.string(), g_objectName.string() ) )
 			{
-				return new VDBScene( this );
+				return new VDBScene( this, indexFromName( name, m_rootData->m_numChildNames ) );
 			}
 			else if (missingBehaviour == ThrowIfMissing)
 			{
@@ -317,7 +437,7 @@ class VDBScene : public SceneInterface
 					return this;
 				}
 			}
-			else if ( path.size() == 1 && path[0] == g_objectName )
+			else if ( path.size() == 1 && boost::algorithm::starts_with( path[0].string(), g_objectName.string() ) )
 			{
 				if ( m_parent )
 				{
@@ -325,7 +445,7 @@ class VDBScene : public SceneInterface
 				}
 				else
 				{
-					return new VDBScene( this );
+					return new VDBScene( this, indexFromName( path[0], m_rootData->m_numChildNames ) );
 				}
 			}
 			else
@@ -381,16 +501,28 @@ class VDBScene : public SceneInterface
 				if ( m_parent )
 				{
 					h.append( rootData().m_fileName );
+					if( m_index )
+					{
+						h.append( m_index.value() );
+					}
 				}
 			}
 			else if ( hashType == BoundHash )
 			{
 				h.append( rootData().m_fileName );
+				if( m_index )
+				{
+					h.append( m_index.value() );
+				}
 			}
 			else if ( hashType == HierarchyHash )
 			{
 				h.append( rootData().m_fileName );
 				h.append( m_parent == nullptr );
+				if( m_index )
+				{
+					h.append( m_index.value() );
+				}
 			}
 			else if ( hashType == AttributesHash )
 			{
@@ -401,8 +533,9 @@ class VDBScene : public SceneInterface
 
 	private :
 
-		VDBScene( VDBScene::Ptr parent )
-		: m_parent( parent )
+		VDBScene( VDBScene::Ptr parent, const std::optional<int> index )
+		: m_parent( parent ),
+			m_vdbObject( new VDBObject( parent->fileName(), index ) )
 		{
 		}
 
@@ -412,13 +545,12 @@ class VDBScene : public SceneInterface
 		{
 			RootData(const std::string& filename)
 			: m_fileName(filename),
-			  m_vdbObject(new VDBObject(m_fileName) )
+			  m_numChildNames(::childNameCount(filename))
 			{
 			}
 
-
-			std::string m_fileName;
-			VDBObject::Ptr m_vdbObject;
+			const std::string m_fileName;
+			const int m_numChildNames;
 		};
 
 		RootData &rootData() const
@@ -431,6 +563,8 @@ class VDBScene : public SceneInterface
 
 		std::shared_ptr<RootData> m_rootData;
 		Ptr m_parent;
+		std::optional<int> m_index;
+		VDBObjectPtr m_vdbObject;
 
 };
 
