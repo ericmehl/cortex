@@ -153,7 +153,7 @@ class CurvesReader : public PrimitiveReader
 				auto it = result->variables.find( "uv" );
 				if( it != result->variables.end() )
 				{
-					DataAlgo::setGeometricInterpretation( it->second.data.get(), GeometricData::UV );
+					setGeometricInterpretation( it->second.data.get(), GeometricData::UV );
 				}
 			}
 

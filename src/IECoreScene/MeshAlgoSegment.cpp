@@ -59,7 +59,7 @@ std::vector<MeshPrimitivePtr> IECoreScene::MeshAlgo::segment( const MeshPrimitiv
 	}
 	else
 	{
-		IECore::DataAlgo::dispatch( segmentValues,
+		IECore::dispatch( segmentValues,
 			[ ms, numMeshes, &ret, canceller ]( auto *typedSegmentValues )
 			{
 				using DataType = typename std::remove_pointer_t< decltype( typedSegmentValues ) >;

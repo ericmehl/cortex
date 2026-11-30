@@ -120,7 +120,7 @@ void IECoreScene::MeshAlgo::reverseWinding( MeshPrimitive *mesh, const Canceller
 			}
 			else if( visited.insert( it.second.data.get() ).second )
 			{
-				DataAlgo::dispatch( it.second.data.get(), reverseWindingFunctor );
+				dispatch( it.second.data.get(), reverseWindingFunctor );
 			}
 		}
 	}
