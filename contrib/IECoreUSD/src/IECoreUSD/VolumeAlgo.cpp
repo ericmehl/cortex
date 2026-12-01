@@ -85,7 +85,7 @@ namespace
 
 IECore::ObjectPtr readVolume( pxr::UsdVolVolume &volume, pxr::UsdTimeCode time, const Canceller *canceller )
 {
-	std::string fileName;
+	IECoreVDB::VDBObjectPtr result;
 	for( const auto &[fieldName, fieldPath] : volume.GetFieldPaths() )
 	{
 		UsdVolOpenVDBAsset fieldAsset( volume.GetPrim().GetPrimAtPath( fieldPath ) );
@@ -103,31 +103,26 @@ IECore::ObjectPtr readVolume( pxr::UsdVolVolume &volume, pxr::UsdTimeCode time, 
 		{
 			fieldFileName = fieldFileNameData->readable();
 		}
+		InternedString gridName;
+		if( auto gridNameData = runTimeCast<const InternedStringData>( DataAlgo::fromUSD( fieldAsset.GetFieldNameAttr(), time ) ) )
+		{
+			gridName = gridNameData->readable();
+		}
 
-		if( fileName.empty() )
+		std::optional<int> index;
+		if( auto indexData = runTimeCast<const IntData>( DataAlgo::fromUSD( fieldAsset.GetFieldIndexAttr(), time ) ) )
 		{
-			fileName = fieldFileName;
+			index = indexData->readable();
 		}
-		else if( fieldFileName != fileName )
+
+		if( !result )
 		{
-			IECore::msg(
-				IECore::Msg::Warning, "IECoreVDB::VolumeAlgo::readVolume",
-				"Ignoring file \"" + fieldFileName + "\" from field \"" + fieldPath.GetAsString() + "\""
-			);
+			result = new IECoreVDB::VDBObject();
 		}
+		result->insertField( fieldFileName, fieldName, gridName, index );
 	}
 
-	if( fileName.empty() )
-	{
-		IECore::msg(
-			IECore::Msg::Warning, "IECoreVDB::VolumeAlgo::readVolume",
-			"No file found for \"" + volume.GetPrim().GetPath().GetAsString() + "\""
-		);
-		return nullptr;
-	}
-
-	/// \todo Temporary `nullopt` to get a build through.
-	return new IECoreVDB::VDBObject( fileName, std::nullopt );
+	return result;
 }
 
 bool volumeMightBeTimeVarying( pxr::UsdVolVolume &volume )
@@ -176,7 +171,7 @@ pxr::TfToken gridClass( const openvdb::GridBase *grid )
 
 bool writeVolume( const IECoreVDB::VDBObject *object, const pxr::UsdStagePtr &stage, const pxr::SdfPath &path, pxr::UsdTimeCode time )
 {
-	if( !object->unmodifiedFromFile() )
+	if( object->fileName().empty() )
 	{
 		IECore::msg(
 			IECore::Msg::Warning, "IECoreVDB::VolumeAlgo::writeVolume",
@@ -185,17 +180,21 @@ bool writeVolume( const IECoreVDB::VDBObject *object, const pxr::UsdStagePtr &st
 		return false;
 	}
 
+	/// \todo Support grids from different files and indices
+
 	auto volume = UsdVolVolume::Define( stage, path );
 
-	for( const auto &gridName : object->gridNames() )
+	for( const auto &fieldName : object->fieldNames() )
 	{
-		const TfToken gridNameToken( gridName );
+		const TfToken gridNameToken( fieldName );
 		auto fieldPath = path.AppendChild( gridNameToken );
 		auto fieldAsset = UsdVolOpenVDBAsset::Define( stage, fieldPath );
-		/// \todo Commenting out the next line to get a build through. This needs updating.
-		// fieldAsset.CreateFilePathAttr().Set( SdfAssetPath( object->fileName() ), time );
+		fieldAsset.CreateFilePathAttr().Set( SdfAssetPath( object->fileName() ), time );
 		fieldAsset.CreateFieldNameAttr().Set( gridNameToken );
-		fieldAsset.CreateFieldClassAttr().Set( gridClass( object->findGrid( gridName ).get() ) );
+		if( IECoreVDB::VDBObject::ConstFieldPtr field = object->readableField( fieldName ) )
+		{
+			fieldAsset.CreateFieldClassAttr().Set( gridClass( field->grid().get() ) );
+		}
 		volume.CreateFieldRelationship( gridNameToken, fieldPath );
 	}
 

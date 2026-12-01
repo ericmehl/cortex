@@ -59,59 +59,15 @@ IECORE_POP_DEFAULT_VISIBILITY
 namespace IECoreVDB
 {
 
+IE_CORE_FORWARDDECLARE( VDBObject );
+
 class IECOREVDB_API VDBObject : public IECoreScene::VisibleRenderable
 {
 
-	public :
-
-		VDBObject();
-
-		// Construct a `VDBObject` populated with one field per grid the the given index.
-		/// \todo Default index = 0 or require it?
-		VDBObject( const std::string &filename, const std::optional<int> index );
-
-		IE_CORE_DECLAREEXTENSIONOBJECT( IECoreVDB::VDBObject, VDBObjectTypeId, IECoreScene::VisibleRenderable );
-
-		void insertGrid( openvdb::GridBase::Ptr grid );
-		void removeGrid( const std::string &name );
-
-		/// \todo Add methods to add a field from a filename, grid name and index for USD compatibility.
-
-		openvdb::GridBase::ConstPtr findGrid( const std::string &fieldName ) const;
-		openvdb::GridBase::Ptr findGrid( const std::string &fieldName );
-
-		/// \todo `fieldNames()`?
-		std::vector<std::string> gridNames() const;
-		std::string gridName( const std::string &fieldName ) const;
-
-		Imath::Box3f bound() const override;
-
-		// \deprecated
-		// Not threadsafe ( it computes statistics if not present and stores them on the grids ).
-		// Instead, use the VDB api, for example:
-		// findGrid( name )->beginMeta() to iterate the metadata,
-		// or
-		// findGrid( name )->evalActiveVoxelBoundingBox() or activeVoxelCount() to compute statistics
-		IECore::CompoundObjectPtr metadata( const std::string &fieldName );
-
-		//! Are the grids in this VDBObject unmodified from the vdb file in filename?
-		//! Useful for passing VDB objects to renders by filename instead of memory buffer
-		/// \todo Get rid of this and just test against `fileName().empty()`?
-		bool unmodifiedFromFile() const;
-
-		//! path to VDB file used to initialise this object
-		//! empty for procedurally generated VDBs or if not all grids come from the same file.
-		std::string fileName() const;
-
-	protected :
-
-		virtual ~VDBObject();
-
 	private :
 
-		static const unsigned int m_ioVersion;
-
-		// guard multithreaded access to openvdb file
+		// Grid instances can share trees with other instances, so reading
+		// grid data from file needs to be done by one thread at a time.
 		struct LockedFile
 		{
 			LockedFile( openvdb::io::File* file ) : file( file )
@@ -121,43 +77,83 @@ class IECOREVDB_API VDBObject : public IECoreScene::VisibleRenderable
 			std::recursive_mutex mutex;
 		};
 
-		class HashedGrid
+	public :
+
+		using Index = std::optional<int>;
+
+		struct IECOREVDB_API Field : public IECore::RefCounted
 		{
-			public:
-				HashedGrid() : m_hashValid( false )
-				{
-				}
-
-				HashedGrid( openvdb::GridBase::Ptr grid, std::shared_ptr<LockedFile> file, const std::optional<int> index )
-					: m_grid( grid ),
-					m_hashValid( false ), m_lockedFile( file ), m_index( index )
-				{
-				}
-
-				/// \todo Why are all of these `const` and all members `mutable`?
-				std::string fileName() const;
-				IECore::MurmurHash hash() const;
-				openvdb::GridBase::Ptr metadata() const;
-				openvdb::GridBase::Ptr grid() const;
-				bool unmodifiedFromFile() const;
-				void markedAsEdited();
-				// Returns the unique grid name
-				std::string gridName() const;
+			// Returns the path to the file the field is sourced from or empty string
+			// if the grid data has been modified since loading.
+			std::string fileName() const;
+			IECore::MurmurHash hash() const;
+			IECore::CompoundObjectPtr metadata() const;
+			// Returns a read-only pointer to the grid data.
+			openvdb::GridBase::ConstPtr grid() const;
+			// Returns a writable copy of the grid data.
+			openvdb::GridBase::Ptr grid();
+			// Returns the unique grid name, including index suffix if any.
+			std::string gridName() const;
+			Imath::Box3f bound() const;
 
 			private:
-				mutable openvdb::GridBase::Ptr m_grid;
-				mutable bool m_hashValid;
-				mutable IECore::MurmurHash m_hash;
 
+				friend class VDBObject;
+
+				Field( openvdb::GridBase::Ptr grid, std::shared_ptr<LockedFile> file, const Index index );
+
+				IECore::MurmurHash hashInternal() const;
+				size_t memUsage() const;
+
+				mutable openvdb::GridBase::Ptr m_grid;
 				mutable std::shared_ptr<LockedFile> m_lockedFile;
-				mutable std::optional<int> m_index;
+				const Index m_index;
+
+				mutable IECore::MurmurHash m_hash;
 		};
 
-		std::unordered_map<std::string, HashedGrid> m_grids;
+		IE_CORE_DECLAREPTR( Field );
+
+		VDBObject();
+
+		IE_CORE_DECLAREEXTENSIONOBJECT( IECoreVDB::VDBObject, VDBObjectTypeId, IECoreScene::VisibleRenderable );
+
+		// Returns a list of VDBObject to represent all grids contained in the given file. If multiple grids
+		// have the same name, each VDBObject will hold fields with the same grid index.
+		static std::vector<VDBObjectPtr> loadFile( const std::string &fileName );
+
+		// Inserts a field.
+		/// \todo What to do if fieldName exists?
+		void insertField( const std::string &filename, const std::string &fieldName, const std::string &gridName, const Index index );
+		void removeField( const std::string &name );
+
+		ConstFieldPtr readableField( const std::string &fieldName ) const;
+		FieldPtr writableField( const std::string &fieldName );
+
+		std::vector<std::string> fieldNames() const;
+
+		Imath::Box3f bound() const override;
+
+		// Returns the path to the VDB file holding all of the fields. Returns empty string
+		// if any field's grid data has been modified or if fields are sourced from multiple files.
+		// Note that if this returns non-empty, it means that all of the fields are contained
+		// within the file, but not necessarily that all of the file's grids are contained
+		// in this object.
+		std::string fileName() const;
+
+	protected :
+
+		virtual ~VDBObject();
+
+	private :
+
+		void insertField( const std::string &fieldName, FieldPtr field );
+
+		static const unsigned int m_ioVersion;
+
+		std::unordered_map<std::string, FieldPtr> m_fields;
 
 };
-
-IE_CORE_DECLAREPTR( VDBObject )
 
 } // namespace IECoreVDB
 

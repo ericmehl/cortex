@@ -58,10 +58,22 @@ using namespace IECoreVDB;
 namespace
 {
 
-boost::python::list gridNames( VDBObject::Ptr vdbObject )
+boost::python::list loadFile( VDBObjectPtr vdbObject, const std::string &fileName )
 {
 	boost::python::list result;
-	std::vector<std::string> names = vdbObject->gridNames();
+	const std::vector<VDBObjectPtr> vdbObjects = VDBObject::loadFile( fileName );
+	for( const auto &o : vdbObjects )
+	{
+		result.append( o );
+	}
+
+	return result;
+}
+
+boost::python::list fieldNames( VDBObjectPtr vdbObject )
+{
+	boost::python::list result;
+	std::vector<std::string> names = vdbObject->fieldNames();
 	for( const auto &name : names )
 	{
 		result.append( name );
@@ -81,15 +93,12 @@ BOOST_PYTHON_MODULE( _IECoreVDB )
 #endif
 
 	IECorePython::RunTimeTypedClass<VDBObject>()
-		.def(init<const std::string &, const int>())
+		/// \todo How to initialize with std::optional<int> constructor?
 		.def(init<>())
-		.def("gridNames", &::gridNames)
-		.def("gridName", &VDBObject::gridName)
-		.def("metadata", &VDBObject::metadata)
-		.def("removeGrid", &VDBObject::removeGrid)
-		.def( "findGrid", (openvdb::GridBase::Ptr (VDBObject::*)( const std::string &name ))&VDBObject::findGrid )
-		.def( "insertGrid", &VDBObject::insertGrid )
-		.def("unmodifiedFromFile", &VDBObject::unmodifiedFromFile)
+		.def("loadFile", &::loadFile).staticmethod("loadFile")
+		.def("gridNames", &::fieldNames)
+		.def("removeGrid", &VDBObject::removeField)
+		.def( "findGrid", (openvdb::GridBase::Ptr (VDBObject::*)( const std::string &name ))&VDBObject::writableField )
 		.def("fileName", &VDBObject::fileName)
 		;
 

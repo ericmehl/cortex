@@ -56,37 +56,6 @@ using namespace openvdb;
 namespace
 {
 
-int childNameCount( const std::string &fileName )
-{
-	int maxIndex = -1;
-
-	auto vdbFile = std::make_unique<io::File>( fileName );
-	vdbFile->open();
-
-	for( auto it = vdbFile->beginName(), eIt = vdbFile->endName(); it != eIt; ++it )
-	{
-		const size_t bracketPosition = it.gridName().find( '[' );
-
-		int index;
-		try
-		{
-			index = bracketPosition != std::string::npos ? std::stoi( it.gridName().substr( bracketPosition + 1 ) ) : 0;
-		}
-		catch( std::exception &e )
-		{
-			/// \todo What now?
-			throw IECore::Exception( e.what() );
-		}
-
-		/// \todo This assumes the names are contiguous, can that be relied on?
-		maxIndex = std::max( index, maxIndex );
-	}
-
-	vdbFile->close();
-
-	return maxIndex + 1;
-}
-
 const SceneInterface::Name g_objectName("vdb");
 
 SceneInterface::Name nameFromIndex( const std::optional<int> index )
@@ -115,35 +84,6 @@ std::optional<int> indexFromName( const SceneInterface::Name &name, const int nu
 	{
 		throw IECore::Exception( fmt::format( "VDBScene : Invalid scene location name \"{}\". {}", name.string(), e.what() ) );
 	}
-}
-
-//! Calculate the worldspace bounds - 0.5 padding required to include the full volume and not the bound of the voxel centres.
-/// \todo Copied from VDBObject.cpp, consolidate if we continue to calc bounds with this.
-template<typename T>
-Imath::Box<Imath::Vec3<T> > worldBound( const openvdb::GridBase *grid, float padding = 0.50f )
-{
-	openvdb::CoordBBox vdbBbox;
-	try
-	{
-		vdbBbox.min() = openvdb::Coord( grid->metaValue<openvdb::Vec3i>( grid->META_FILE_BBOX_MIN ) );
-		vdbBbox.max() = openvdb::Coord( grid->metaValue<openvdb::Vec3i>( grid->META_FILE_BBOX_MAX ) );
-	}
-	catch( ... )
-	{
-		// If we don't have metadata available, then hopefully it's because the vdb was freshly created and
-		// hasn't been saved to file yet, which should mean it's fully loaded, and we can call
-		// evalActiveVoxelBoundingBox.
-		// \todo : Can we guarantee that every VDB either is loaded, or has metadata?
-		vdbBbox = grid->evalActiveVoxelBoundingBox();
-	}
-
-	openvdb::Vec3d offset = openvdb::Vec3d( padding );
-	openvdb::BBoxd indexBounds = openvdb::BBoxd( vdbBbox.min() - offset, vdbBbox.max() + offset );
-	openvdb::BBoxd worldBounds = grid->transform().indexToWorld( indexBounds );
-	openvdb::Vec3d minBB = worldBounds.min();
-	openvdb::Vec3d maxBB = worldBounds.max();
-
-	return Imath::Box<Imath::Vec3<T> >( Imath::Vec3<T>( minBB[0], minBB[1], minBB[2] ), Imath::Vec3<T>( maxBB[0], maxBB[1], maxBB[2] ) );
 }
 
 class VDBScene : public SceneInterface
@@ -204,24 +144,16 @@ class VDBScene : public SceneInterface
 			Imath::Box3d result;
 			if( m_parent )
 			{
-				assert( m_vdbObject );
-				const Imath::Box3f bound = m_vdbObject->bound();
+				const Imath::Box3f bound = m_parent->m_rootData->m_vdbObjects[m_index.value_or( 0 )]->bound();
 				result = Imath::Box3d(bound.min, bound.max);
 			}
 			else
 			{
-				/// \todo If this is truly necessary, can we cache bounds?
-				auto vdbFile = std::make_unique<io::File>( fileName() );
-				vdbFile->open();
-
-				openvdb::GridPtrVecPtr allMetadata = vdbFile->readAllGridMetadata();
-				for( const auto &metadata : *allMetadata )
+				for( const auto &v : m_rootData->m_vdbObjects )
 				{
-					Imath::Box3d bound = worldBound<double>( metadata.get() );
-					result.extendBy( bound );
+					Imath::Box3f vBound = v->bound();
+					result.extendBy( Imath::Box3d( vBound.min, vBound.max ) );
 				}
-
-				vdbFile->close();
 			}
 
 			return result;
@@ -333,7 +265,7 @@ class VDBScene : public SceneInterface
 		{
 			if ( m_parent )
 			{
-				return m_vdbObject;
+				return m_parent->m_rootData->m_vdbObjects[m_index.value_or( 0 )];
 			}
 			else
 			{
@@ -361,8 +293,8 @@ class VDBScene : public SceneInterface
 		{
 			if ( !m_parent )
 			{
-				std::optional<int> index = indexFromName( name, m_rootData->m_numChildNames );
-				return !index || index.value() < rootData().m_numChildNames;
+				std::optional<int> index = indexFromName( name, m_rootData->m_vdbObjects.size() );
+				return !index || index.value() < m_rootData->m_vdbObjects.size();
 			}
 
 			return false;
@@ -378,7 +310,7 @@ class VDBScene : public SceneInterface
 			else
 			{
 				childNames = { g_objectName };
-				for( int i = 1; i < rootData().m_numChildNames; ++i )
+				for( int i = 1; i < rootData().m_vdbObjects.size(); ++i )
 				{
 					childNames.push_back( nameFromIndex( i ) );
 				}
@@ -395,7 +327,7 @@ class VDBScene : public SceneInterface
 		{
 			if ( !m_parent && boost::algorithm::starts_with( name.string(), g_objectName.string() ) )
 			{
-				return new VDBScene( this, indexFromName( name, m_rootData->m_numChildNames ) );
+				return new VDBScene( this, indexFromName( name, m_rootData->m_vdbObjects.size() ) );
 			}
 			else if (missingBehaviour == ThrowIfMissing)
 			{
@@ -445,7 +377,7 @@ class VDBScene : public SceneInterface
 				}
 				else
 				{
-					return new VDBScene( this, indexFromName( path[0], m_rootData->m_numChildNames ) );
+					return new VDBScene( this, indexFromName( path[0], m_rootData->m_vdbObjects.size() ) );
 				}
 			}
 			else
@@ -534,8 +466,7 @@ class VDBScene : public SceneInterface
 	private :
 
 		VDBScene( VDBScene::Ptr parent, const std::optional<int> index )
-		: m_parent( parent ),
-			m_vdbObject( new VDBObject( parent->fileName(), index ) )
+		: m_parent( parent ), m_index( index )
 		{
 		}
 
@@ -543,28 +474,30 @@ class VDBScene : public SceneInterface
 
 		struct RootData
 		{
-			RootData(const std::string& filename)
-			: m_fileName(filename),
-			  m_numChildNames(::childNameCount(filename))
+			RootData(const std::string& fileName)
+			: m_fileName(fileName), m_vdbObjects( VDBObject::loadFile( fileName ) )
 			{
 			}
 
 			const std::string m_fileName;
-			const int m_numChildNames;
+			const std::vector<VDBObjectPtr> m_vdbObjects;
 		};
 
 		RootData &rootData() const
 		{
 			if ( m_parent )
+			{
 				return m_parent->rootData();
+			}
 			else
+			{
 				return *m_rootData;
+			}
 		}
 
-		std::shared_ptr<RootData> m_rootData;
-		Ptr m_parent;
-		std::optional<int> m_index;
-		VDBObjectPtr m_vdbObject;
+		const std::shared_ptr<RootData> m_rootData;
+		const Ptr m_parent;
+		const std::optional<int> m_index;
 
 };
 
